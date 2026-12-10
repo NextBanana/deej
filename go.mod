@@ -2,7 +2,7 @@ module github.com/omriharel/deej
 
 go 1.23.7
 
-toolchain go1.25.12
+toolchain go1.25.14
 
 require (
 	github.com/fsnotify/fsnotify v1.7.0

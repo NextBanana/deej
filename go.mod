@@ -2,6 +2,8 @@ module github.com/omriharel/deej
 
 go 1.23.7
 
+toolchain go1.25.12
+
 require (
 	github.com/fsnotify/fsnotify v1.7.0
 	github.com/gen2brain/beeep v0.0.0-20230907135156-1a38885a97fc

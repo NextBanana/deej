@@ -15,17 +15,17 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           # the build scripts call `git rev-list` and `git describe --tags`,
           # so the full history and all tags need to be present
           fetch-depth: 0
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
-          # takes the version straight from the `go` directive in go.mod,
-          # so this never drifts out of sync again
+          # takes the version from the `toolchain` directive in go.mod
+          # (or the `go` directive if there is none), so it never drifts
           go-version-file: go.mod
           cache: true
 
@@ -38,7 +38,7 @@ jobs:
         shell: cmd
 
       - name: Upload binaries
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: deej-windows-run${{ github.run_number }}
           path: |

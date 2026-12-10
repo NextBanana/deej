@@ -1,5 +1,10 @@
 name: Build
 
+# Every push is built. On master, a push that changes the program (pkg/,
+# go.mod, go.sum) also publishes a release - no matter whether it arrives as a
+# merged pull request or as a direct push. The version is the next fork
+# revision after the newest tag (0.9.11-8 -> 0.9.11-9). The tag is set before
+# the build, so `git describe` in the build scripts embeds the new version.
 on:
   push:
     paths-ignore:
@@ -8,9 +13,70 @@ on:
       - "docs/**"
   workflow_dispatch:
 
+# Runs on master finish one after another, so two runs never race for the same
+# version. On other branches a newer push replaces the running build.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
+permissions:
+  contents: read
+
 jobs:
+  version:
+    name: Next version
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.next.outputs.publish }}
+      tag: ${{ steps.next.outputs.tag }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Work out the next version
+        id: next
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF" != "refs/heads/master" ]; then
+            echo "Not on master - build only."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Version tags of this fork look like 0.9.11 or 0.9.11-8.
+          tags=$(git tag --list)
+          last=$(printf '%s\n' "$tags" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?$' | sort -V | tail -n 1 || true)
+          if [ -z "$last" ]; then
+            echo "::warning title=No release::No version tag found - build only."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          changed=$(git diff --name-only "$last" HEAD -- pkg go.mod go.sum)
+          if [ -z "$changed" ]; then
+            echo "Program unchanged since $last - build only."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          base=${last%%-*}
+          rev=0
+          if [ "$base" != "$last" ]; then
+            rev=${last##*-}
+          fi
+          next="$base-$((rev + 1))"
+          echo "Changed since $last:"
+          printf '%s\n' "$changed" | sed 's/^/  /'
+          echo "Publishing $next."
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+          echo "tag=$next" >> "$GITHUB_OUTPUT"
+
   windows:
     name: Build (Windows)
+    needs: version
     runs-on: windows-latest
 
     steps:
@@ -20,6 +86,13 @@ jobs:
           # the build scripts call `git rev-list` and `git describe --tags`,
           # so the full history and all tags need to be present
           fetch-depth: 0
+
+      - name: Set the new version tag locally
+        if: needs.version.outputs.publish == 'true'
+        shell: bash
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: git tag "$TAG"
 
       - name: Setup Go
         uses: actions/setup-go@v7
@@ -46,3 +119,44 @@ jobs:
             deej-dev.exe
           if-no-files-found: error
           retention-days: 30
+
+  release:
+    name: Publish release
+    needs: [version, windows]
+    if: needs.version.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download binaries
+        uses: actions/download-artifact@v8
+        with:
+          name: deej-windows-run${{ github.run_number }}
+          path: dist
+
+      - name: Publish release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mv deej-release.exe deej.exe
+          sha256sum deej.exe deej-dev.exe > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          cat > notes.md <<'EOF'
+          deej with the on-screen display for the sliders, built by GitHub Actions from the tagged commit.
+
+          - `deej.exe` – normal build, runs in the tray without a console window
+          - `deej-dev.exe` – the same with a console window and debug output, for troubleshooting
+
+          Keep `config.yaml` next to the exe. The files are not code-signed, so SmartScreen may warn on first launch — *More info* › *Run anyway*. Compare the SHA256 sums in `SHA256SUMS.txt` with the build log.
+          EOF
+          gh release create "$TAG" deej.exe deej-dev.exe SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "deej $TAG" \
+            --notes-file notes.md \
+            --generate-notes
+          echo "Published https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG"
